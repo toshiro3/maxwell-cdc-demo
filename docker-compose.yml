@@ -1,0 +1,96 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: maxwell-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_DATABASE: testdb
+      MYSQL_USER: maxwell
+      MYSQL_PASSWORD: maxwellpass
+    ports:
+      - "3306:3306"
+    command:
+      - --server-id=1
+      - --log-bin=mysql-bin
+      - --binlog-format=ROW
+      - --binlog-row-image=FULL
+      - --gtid-mode=ON
+      - --enforce-gtid-consistency=ON
+    volumes:
+      - ./mysql/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - ./mysql/charset.cnf:/etc/mysql/conf.d/charset.cnf
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-prootpass"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+
+  # stdout出力（デフォルト）
+  maxwell-stdout:
+    image: zendesk/maxwell:latest
+    container_name: maxwell-stdout
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    command: >
+      sh -c "sleep 10 && exec bin/maxwell
+      --host=mysql
+      --user=maxwell
+      --password=maxwellpass
+      --replication_host=mysql
+      --replication_user=maxwell
+      --replication_password=maxwellpass
+      --producer=stdout
+      --schema_database=maxwell
+      --client_id=maxwell-stdout
+      --replica_server_id=1001"
+    restart: unless-stopped
+
+  # Valkey（--profile valkeyで起動）
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: maxwell-valkey-server
+    profiles:
+      - valkey
+    ports:
+      - "6379:6379"
+
+  # Valkey出力（--profile valkeyで起動）
+  maxwell-valkey:
+    image: zendesk/maxwell:latest
+    container_name: maxwell-valkey
+    profiles:
+      - valkey
+    depends_on:
+      mysql:
+        condition: service_healthy
+      valkey:
+        condition: service_started
+    environment:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    command: >
+      sh -c "sleep 12 && exec bin/maxwell
+      --host=mysql
+      --user=maxwell
+      --password=maxwellpass
+      --replication_host=mysql
+      --replication_user=maxwell
+      --replication_password=maxwellpass
+      --producer=redis
+      --redis_host=valkey
+      --redis_port=6379
+      --redis_type=lpush
+      --redis_key=maxwell
+      --schema_database=maxwell
+      --client_id=maxwell-valkey
+      --replica_server_id=1002"
+    restart: unless-stopped
+
+volumes:
+  mysql-data:
